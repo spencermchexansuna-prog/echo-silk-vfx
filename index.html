@@ -1,123 +1,110 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ECHO SILK | Gesture VFX Canvas</title>
-  <link rel="stylesheet" href="style.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050608">
+  <title>ECHO / SILK · 手势光效</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="silk.js" defer></script>
+  <script src="script.js" defer></script>
 </head>
 <body>
-  <header>
-    <div class="logo">ECHO / SILK</div>
-    <div class="nav-right">
-      <button id="startBtn">START CAMERA</button>
+  <section id="startup" class="startup" aria-label="载入光效画布">
+    <div class="startup-inner">
+      <p class="startup-brand" lang="en">ECHO <span>/</span> SILK</p>
+      <canvas id="startupArt" class="startup-art" width="768" height="280" aria-hidden="true"></canvas>
+      <div class="startup-progress">
+        <p id="startupMessage" class="startup-meta" role="status">正在准备画布</p>
+        <progress id="startupProgress" aria-labelledby="startupMessage"></progress>
+        <button id="startupEnter" class="startup-enter" type="button" disabled>进入画布<span aria-hidden="true">→</span></button>
+        <button id="startupRetry" type="button" hidden>重新载入</button>
+        <noscript><p class="startup-error">请启用 JavaScript 以载入光效画布。</p></noscript>
+      </div>
     </div>
-  </header>
+  </section>
 
-  <main>
-    <aside>
-      <div class="control-group">
-        <h4>SYMMETRY MODE</h4>
-        <button class="btn active" data-mode="mirror">MIRROR 镜像</button>
-        <button class="btn" data-mode="spiral">SPIRAL 螺旋</button>
-        <button class="btn" data-mode="cross">CROSS 交叉</button>
-        <button class="btn" data-mode="none">NONE 自由</button>
-      </div>
-
-      <div class="control-group">
-        <h4>LINE STYLE</h4>
-        <button class="btn active" data-line="curve">CURVE 弧形</button>
-        <button class="btn" data-line="sharp">SHARP 直线</button>
-      </div>
-
-      <div class="control-group">
-        <h4>DRAW ELEMENT</h4>
-        <button class="btn active" data-draw="line">LINE 光带</button>
-        <button class="btn" data-draw="both">LINE + DOT 点线</button>
-        <button class="btn" data-draw="dot">DOT 光点</button>
-      </div>
-
-      <div class="control-group">
-        <h4>COLOR MODE</h4>
-        <button class="btn" data-color="manual">MANUAL 手动</button>
-        <button class="btn active" data-color="auto">AUTO FLOW 自动</button>
-      </div>
-
-      <div class="control-group">
-        <h4>CANVAS CONTROL</h4>
-        <button id="freezeBtn" class="btn">FREEZE 定格</button>
-        <button id="resumeBtn" class="btn">RESUME 继续</button>
-        <button id="clearBtn" class="btn danger">CLEAR 清空</button>
-      </div>
-
-      <div class="control-group">
-        <h4>SAVE VFX REFERENCE</h4>
-        <button id="savePngBtn">SAVE PNG</button>
-        <button id="saveOverlayBtn">SAVE OVERLAY PNG</button>
-      </div>
-
-      <div class="control-group">
-        <h4>CORE WIDTH 芯线宽度</h4>
-        <input type="range" id="widthSlider" min="0.5" max="10" step="0.5" value="1" />
-      </div>
-
-      <div class="control-group">
-        <h4>BLOOM 扩散程度</h4>
-        <input type="range" id="bloomSlider" min="3" max="40" value="8" />
-      </div>
-
-      <div class="control-group">
-        <h4>SMOOTHNESS 弧度平滑</h4>
-        <input type="range" id="smoothSlider" min="0.2" max="0.95" step="0.05" value="0.7" />
-      </div>
-
-      <div class="control-group">
-        <h4>GLOW 辉光强度</h4>
-        <input type="range" id="glowSlider" min="1" max="30" value="4" />
-      </div>
-
-      <div class="control-group">
-        <h4>HUE</h4>
-        <input type="range" id="hueSlider" min="0" max="360" value="160" />
-      </div>
-
-      <div class="control-group">
-        <h4>AUTO SPEED</h4>
-        <input type="range" id="speedSlider" min="0.2" max="4" step="0.1" value="1" />
-      </div>
-
-      <div class="control-group">
-        <h4>INSTRUCTION</h4>
-        <p>
-          前置界面点击开始后<br />
-          仅支持手势交互<br />
-          鼠标无法绘制
-        </p>
-      </div>
-    </aside>
-
-    <div class="canvas-wrap">
-      <canvas id="canvas"></canvas>
-      <video id="video" autoplay playsinline muted></video>
-      <div class="status" id="status">等待启动摄像头</div>
-      <div class="hint">Gesture Only VFX Canvas</div>
-
-      <!-- 前置交互界面 -->
-      <div id="introOverlay" class="intro-overlay">
-        <div class="intro-box">
-          <h1>SILK</h1>
-          <p class="intro-sub">Enter the space and make a gesture.</p>
-          <button id="enterBtn">ENTER SPACE</button>
-          <p class="intro-note">Clear something</p>
-        </div>
-      </div>
+  <main class="viewport" aria-label="手势画布" aria-busy="true" inert>
+    <canvas id="waveField" aria-hidden="true" hidden></canvas>
+    <canvas id="canvas" aria-label="手势生成的光效"></canvas>
+    <canvas id="feedback" aria-hidden="true"></canvas>
+    <div class="camera-preview" id="cameraPreview" hidden>
+      <video id="video" autoplay playsinline muted aria-label="镜像摄像头预览"></video>
     </div>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
-  <script src="script.js"></script>
+  <header class="toolbar" inert>
+    <h1 class="brand" lang="en">ECHO <span>/</span> SILK</h1>
+    <div class="mode-switch" role="group" aria-label="画布模式">
+      <button type="button" data-view="silk" aria-pressed="true">织光</button>
+      <button type="button" data-view="field" aria-pressed="false">波场</button>
+    </div>
+    <div class="actions">
+      <button id="demoBtn" class="demo" type="button">示范</button>
+      <button id="startBtn" class="camera" type="button" aria-label="开启摄像头">
+        <span class="camera-dot" aria-hidden="true"></span><span id="cameraLabel">摄像头</span>
+      </button>
+      <details id="toolsMenu" class="tools">
+        <summary aria-label="画布工具" title="画布工具"><span aria-hidden="true">···</span></summary>
+        <div class="tools-panel">
+          <div class="canvas-actions" role="group" aria-label="编辑画布">
+            <button id="undoBtn" type="button" title="撤销 (Z)" disabled>撤销</button>
+            <button id="freezeBtn" type="button" title="定格或继续 (空格)" aria-pressed="false">定格</button>
+            <button id="clearBtn" type="button">清空</button>
+          </div>
+          <fieldset>
+            <legend>笔刷</legend>
+            <div class="segments">
+              <button type="button" data-brush="silk" aria-pressed="true">丝绸</button>
+              <button type="button" data-brush="aurora" aria-pressed="false">极光</button>
+              <button type="button" data-brush="prism" aria-pressed="false">晶棱</button>
+              <button type="button" data-brush="dust" aria-pressed="false">星尘</button>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>对称</legend>
+            <div class="segments">
+              <button type="button" data-mode="none" aria-pressed="false">自由</button>
+              <button type="button" data-mode="mirror" aria-pressed="true">镜像</button>
+              <button type="button" data-mode="cross" aria-pressed="false">四向</button>
+              <button type="button" data-mode="spiral" aria-pressed="false">六向</button>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>色彩</legend>
+            <div class="palette">
+              <button type="button" class="swatch flow" data-palette="flow" aria-label="流动色彩" aria-pressed="true" title="流动色彩"></button>
+              <button type="button" class="swatch" style="--swatch:#70ead5" data-palette="jade" aria-label="薄荷青" aria-pressed="false" title="薄荷青"></button>
+              <button type="button" class="swatch" style="--swatch:#9c9af5" data-palette="iris" aria-label="鸢尾紫" aria-pressed="false" title="鸢尾紫"></button>
+              <button type="button" class="swatch" style="--swatch:#f6b791" data-palette="amber" aria-label="琥珀橙" aria-pressed="false" title="琥珀橙"></button>
+              <button type="button" class="swatch" style="--swatch:#f591bf" data-palette="rose" aria-label="玫瑰粉" aria-pressed="false" title="玫瑰粉"></button>
+            </div>
+          </fieldset>
+          <details class="subsection">
+            <summary>画笔参数</summary>
+            <div class="settings">
+              <label>丝带宽度<input id="widthSlider" type="range" min="0.45" max="2.3" value="1" step="0.05"></label>
+              <label>辉光<input id="glowSlider" type="range" min="0.2" max="1.7" value="1" step="0.05"></label>
+              <label>追踪平滑<input id="smoothSlider" type="range" min="0.1" max="0.75" value="0.55" step="0.05"></label>
+            </div>
+          </details>
+          <details class="subsection">
+            <summary>手势指南</summary>
+            <dl class="gestures">
+              <dt>捏合</dt><dd>落笔，松开停笔</dd>
+              <dt>张掌</dt><dd>激起涟漪</dd>
+              <dt>握拳</dt><dd>移动手掌牵引漩涡</dd>
+              <dt>双手捏合</dt><dd>拉开绷紧，错高起褶，松手飘落</dd>
+            </dl>
+          </details>
+          <div class="exports" role="group" aria-label="导出">
+            <button id="savePngBtn" type="button">黑底 PNG</button>
+            <button id="saveOverlayBtn" type="button">透明 PNG</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </header>
+  <p class="status" id="status" role="status" inert>开启摄像头后，捏合手指绘制</p>
 </body>
 </html>
