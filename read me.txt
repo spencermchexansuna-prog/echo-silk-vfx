@@ -3,8 +3,8 @@ ECHO / SILK · 手势光效画布
 本地运行
 在项目目录中运行 python -m http.server 8000，
 再用 Chrome 或 Edge 打开 http://localhost:8000/。
-也可以用 VS Code 的 Live Server。部署到静态站点时保留 index.html 和
-style.css，并使用 HTTPS。交互脚本内嵌在 index.html 中。
+也可以用 VS Code 的 Live Server。部署时将 index.html、style.css、
+render.js、sound.js、app.js 保留在同一层，并使用 HTTPS。
 打开时先准备画布。入口就绪后，点击「进入画布」开始。
 
 操作
@@ -16,6 +16,8 @@ style.css，并使用 HTTPS。交互脚本内嵌在 index.html 中。
 5. 点右上角「···」更换笔刷、色彩和对称方式。工具菜单也提供撤销和导出。
 6. 切换到「波场」让波纹随手的移动弯折。捏合聚光，握拳反向扰动；
    波场可以与手绘光迹一起定格和导出。
+7. 网页在点击「进入画布」后准备声音。每次落笔、产生涟漪、开启漩涡、
+   拉开或释放光幕时有短音效。点右上角「声音开」可静音。
 
 快捷键
 1–4 切换丝绸、极光、晶棱、星尘。Z 撤销最近一次绘制或清空。
@@ -25,7 +27,6 @@ style.css，并使用 HTTPS。交互脚本内嵌在 index.html 中。
 「织光」示范包含双手拉丝和松手飘落。「波场」也可通过顶部「示范」预览。
 支持黑底 PNG 和透明 PNG，
 分辨率为 1328 × 800，导出画面只包含光效与所选背景。
-开启摄像头后，首页作品预览会让位给空白画布。
 
 摄像头
 首次开启需要联网从 jsDelivr 加载 MediaPipe Hands。视频帧在浏览器本地处理。

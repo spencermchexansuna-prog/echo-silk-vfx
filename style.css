@@ -58,6 +58,7 @@ video { display: block; width: 100%; height: 100%; object-fit: cover; transform:
 .actions > .camera { display: flex; gap: 7px; background: #111d1b; border-color: #446a60; color: #d3f5e9; }
 .camera-dot { width: 6px; height: 6px; border-radius: 50%; background: #7c9f98; }
 .camera[aria-pressed="true"] .camera-dot { background: #6fffd5; box-shadow: 0 0 10px #40ffb9a0; }
+.actions > .sound[aria-pressed="true"] { border-color: #446a60; color: #bfe7da; }
 .tools > summary { width: 34px; padding: 0; font-size: 20px; line-height: 1; background: #0b1012e6; border: 1px solid var(--line); }
 .tools > summary::-webkit-details-marker { display: none; }
 .tools[open] > summary { border-color: #80b7a8; color: var(--accent); }
@@ -95,6 +96,11 @@ video { display: block; width: 100%; height: 100%; object-fit: cover; transform:
   .actions { gap: 4px; }
   .actions > .camera { gap: 4px; }
   .tools > summary { width: 30px; }
+}
+
+@media (max-width: 365px) {
+  .toolbar { grid-template-columns: 1fr auto; row-gap: 8px; }
+  .mode-switch { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
 }
 
 @media (prefers-reduced-motion: reduce) {
