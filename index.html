@@ -6,8 +6,6 @@
   <meta name="theme-color" content="#050608">
   <title>ECHO / SILK · 手势光效</title>
   <link rel="stylesheet" href="style.css">
-  <script src="silk.js" defer></script>
-  <script src="script.js" defer></script>
 </head>
 <body>
   <section id="startup" class="startup" aria-label="载入光效画布">
@@ -106,5 +104,1246 @@
     </div>
   </header>
   <p class="status" id="status" role="status" inert>开启摄像头后，捏合手指绘制</p>
+  <script>
+"use strict";
+
+// Every effect is rendered into the same transparent, fixed-size art layer.
+const Silk = (() => {
+  const WIDTH = 1328;
+  const HEIGHT = 800;
+  const TURN = Math.PI * 2;
+  const previewSamples = 156;
+  const palettes = { jade: 163, iris: 252, amber: 26, rose: 334 };
+  const defaults = { brush: "silk", mode: "mirror", palette: "flow", width: 1, glow: 1 };
+
+  function random(seed) {
+    return () => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+
+  function makeLayer(width = WIDTH, height = HEIGHT) {
+    return Object.assign(document.createElement("canvas"), { width, height });
+  }
+
+  function project(ctx, mode, paint) {
+    const x = WIDTH / 2;
+    const y = HEIGHT / 2;
+    const copies = mode === "spiral" ? 6 : mode === "cross" ? 4 : mode === "mirror" ? 2 : 1;
+    for (let i = 0; i < copies; i++) {
+      ctx.save();
+      ctx.translate(x, y);
+      if (mode === "spiral") ctx.rotate(i * TURN / copies);
+      else ctx.scale(i % 2 ? -1 : 1, i >= 2 ? -1 : 1);
+      ctx.translate(-x, -y);
+      paint();
+      ctx.restore();
+    }
+  }
+
+  function ink(hue, light, alpha) {
+    return `hsla(${hue}, 94%, ${light}%, ${Math.min(1, alpha)})`;
+  }
+
+  function thread(ctx, a, b, bend, width, color) {
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.quadraticCurveTo((a.x + b.x) / 2 + bend.x, (a.y + b.y) / 2 + bend.y, b.x, b.y);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  function dot(ctx, x, y, radius, color) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TURN);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function brushSegment(ctx, state, a, b, settings) {
+    const hue = settings.hue ?? palettes[settings.palette] ?? 172 + 42 * Math.sin(state.travel / 245 + state.seed * 0.2);
+    const strength = settings.glow;
+    const width = settings.width;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length < 0.05) return;
+    state.travel += length;
+    const targetTangent = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+    const t = state.tangent ?? targetTangent;
+    const tx = t.x * 0.66 + targetTangent.x * 0.34;
+    const ty = t.y * 0.66 + targetTangent.y * 0.34;
+    const norm = Math.hypot(tx, ty) || 1;
+    const nextTangent = { x: tx / norm, y: ty / norm };
+    state.tangent = nextTangent;
+    const phase = state.travel * 0.015 + state.seed;
+    const taper = Math.min(1, state.travel / 40);
+    const targetSpread = width * (23 + 21 * Math.sin(phase * 0.51) ** 2 + state.speed * 0.28) * taper;
+    const lastSpread = state.spread ?? 0;
+    const spread = lastSpread + (targetSpread - lastSpread) * 0.24;
+    state.spread = spread;
+    // The offset follows the movement, forming billowing folds on every turn.
+    const offset = (point, tangent, radius, fan) => ({
+      x: point.x - tangent.y * radius + tangent.x * fan,
+      y: point.y + tangent.x * radius + tangent.y * fan
+    });
+
+    const segmentSeed = (state.seed * 1000 + state.travel * 43) | 0;
+    project(ctx, settings.mode, () => {
+      const rng = random(segmentSeed);
+      ctx.globalCompositeOperation = "lighter";
+      ctx.lineCap = "round";
+      if (settings.brush === "dust") {
+        for (let i = 0; i < Math.ceil(length * 1.8); i++) {
+          const position = rng();
+          const scatter = spread * (rng() - rng()) * 2;
+          const p = offset({ x: a.x + (b.x - a.x) * position, y: a.y + (b.y - a.y) * position }, nextTangent, scatter, rng() * 8);
+          dot(ctx, p.x, p.y, 0.28 + rng() ** 3 * 2.1 * width, ink(hue + 80 * rng() - 40, 76, (0.16 + rng() * 0.48) * strength));
+        }
+        return;
+      }
+
+      if (settings.brush === "prism") {
+        const q = offset(b, nextTangent, spread * (rng() > 0.5 ? 0.85 : -0.85), -length * 3);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.closePath();
+        ctx.fillStyle = ink(hue + 40, 57, 0.047 * strength);
+        ctx.strokeStyle = ink(hue, 76, 0.25 * strength);
+        ctx.lineWidth = 0.65 * width;
+        ctx.fill();
+        ctx.stroke();
+        return;
+      }
+
+      const aurora = settings.brush === "aurora";
+      const threads = aurora ? 11 : 21;
+      const shift = aurora ? 1.75 : 1;
+      const softness = aurora ? 0.105 : 0.20;
+      const fabricAlpha = Math.min(length / 5, 1) * taper;
+      for (let i = 0; i < threads; i++) {
+        const s = (i / (threads - 1)) * 2 - 1;
+        const wave = 0.62 + 0.38 * Math.cos(phase + s * 2.2);
+        const radius = s * shift * wave;
+        const startWave = 0.62 + 0.38 * Math.cos(phase - length * 0.015 + s * 2.2);
+        const feather = (1 - Math.abs(s)) * 0.72 + 0.28;
+        const start = offset(a, t, s * shift * startWave * lastSpread, -Math.abs(s) * lastSpread * 0.94);
+        const end = offset(b, nextTangent, radius * spread, -Math.abs(s) * spread * 0.94);
+        const bend = offset({ x: 0, y: 0 }, nextTangent, s * length * 0.045, 0);
+        const strandHue = hue + s * (aurora ? 52 : 30);
+        if (aurora || i % 4 === 0) thread(ctx, start, end, bend, (aurora ? 12 : 7) * width, ink(strandHue, 58, 0.03 * strength));
+        thread(ctx, start, end, bend, (aurora ? 1.45 : 0.57) * width, ink(strandHue, 73 + feather * 11, softness * feather * strength));
+        if (!aurora && s !== 0 && i % 3 === 0) {
+          const fan = offset({ x: 0, y: 0 }, nextTangent, s * spread * 0.19, 0);
+          thread(ctx, a, end, fan, 0.45 * width, ink(strandHue, 67, 0.075 * strength * fabricAlpha));
+        }
+      }
+      thread(ctx, a, b, { x: 0, y: 0 }, width * 0.92, ink(hue, 84, (aurora ? 0.16 : 0.39) * strength));
+      if (rng() < length * 0.033) {
+        const point = offset(b, nextTangent, spread * (rng() - 0.5) * 2.8, -rng() * 22);
+        dot(ctx, point.x, point.y, 0.48 + rng(), ink(hue + 20, 83, 0.48 * strength));
+      }
+    });
+  }
+
+  function drawCurve(ctx, path, control, end, settings) {
+    const start = path.last;
+    const length = Math.hypot(control.x - start.x, control.y - start.y) + Math.hypot(end.x - control.x, end.y - control.y);
+    const count = Math.ceil(length / (settings.brush === "prism" ? 7 : 4.5));
+    for (let i = 1; i <= count; i++) {
+      const t = i / count;
+      const u = 1 - t;
+      const sample = {
+        x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+        y: u * u * start.y + 2 * u * t * control.y + t * t * end.y
+      };
+      brushSegment(ctx, path, path.last, sample, settings);
+      path.last = sample;
+    }
+  }
+
+  function drawTo(ctx, path, point, settings) {
+    if (!path.source) {
+      path.source = point;
+      path.last = point;
+      return;
+    }
+    const source = path.source;
+    const delta = Math.hypot(point.x - source.x, point.y - source.y);
+    if (delta < 2.5) return;
+    path.speed = (path.speed ?? delta) * 0.8 + Math.min(delta, 70) * 0.2;
+    // Adjacent curves meet at the input midpoints and share a tangent there.
+    const midpoint = { x: (source.x + point.x) / 2, y: (source.y + point.y) / 2 };
+    drawCurve(ctx, path, source, midpoint, settings);
+    path.source = point;
+  }
+
+  function finishStroke(ctx, path, settings) {
+    if (path?.travel) drawCurve(ctx, path, path.source, path.source, settings);
+  }
+
+  function drawPulse(ctx, center, age, settings, seed) {
+    const hue = palettes[settings.palette] ?? 342;
+    const reach = 28 + age * 175 * settings.width;
+    const rng = random(seed);
+    project(ctx, settings.mode, () => {
+      ctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < 7; i++) {
+        const radius = reach * (0.38 + i * 0.1);
+        const alpha = (0.3 - i * 0.028) * settings.glow * (1 - age * 0.62);
+        const angle = rng() * TURN;
+        ctx.beginPath();
+        ctx.ellipse(center.x, center.y, radius, radius * (0.82 + i * 0.025), -0.21, angle, angle + TURN * (0.57 + rng() * 0.38));
+        ctx.strokeStyle = ink(hue + i * 11, 74, alpha);
+        ctx.lineWidth = i === 0 ? 2 : 0.85;
+        ctx.stroke();
+      }
+      for (let i = 0; i < 66; i++) {
+        const angle = rng() * TURN;
+        const distance = reach * (0.45 + rng() * 0.66);
+        dot(ctx, center.x + Math.cos(angle) * distance, center.y + Math.sin(angle) * distance * 0.9, 0.22 + rng() ** 2 * 2, ink(hue + rng() * 74, 79, 0.35 * settings.glow * (1 - age * 0.5)));
+      }
+    });
+  }
+
+  function drawVortex(ctx, center, phase, settings) {
+    const hue = palettes[settings.palette] ?? 249;
+    project(ctx, settings.mode, () => {
+      ctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < 46; i++) {
+        const progress = i / 46;
+        const angle = phase + progress * TURN * 2.7;
+        const radius = (8 + progress * 74) * settings.width;
+        const a = { x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius * 0.77 };
+        const b = { x: center.x + Math.cos(angle - 0.16) * radius, y: center.y + Math.sin(angle - 0.16) * radius * 0.77 };
+        thread(ctx, a, b, { x: 0, y: 0 }, i % 6 === 0 ? 1.8 : 0.65, ink(hue + progress * 77, 76, 0.45 * (1 - progress * 0.7) * settings.glow));
+      }
+    });
+  }
+
+  function clothTension(span) {
+    return Math.max(0, Math.min(1, (span - 120) / 560));
+  }
+
+  function drawCloth(ctx, cloth, time, age = 0) {
+    const { settings } = cloth;
+    const drift = 0.29 * (1 - Math.exp(-age * 3));
+    const fall = 102 * age ** 1.6;
+    const a = { x: cloth.first.x + cloth.firstVelocity.x * drift, y: cloth.first.y + cloth.firstVelocity.y * drift * 0.65 + fall };
+    const b = { x: cloth.second.x + cloth.secondVelocity.x * drift, y: cloth.second.y + cloth.secondVelocity.y * drift * 0.65 + fall };
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const span = Math.hypot(dx, dy);
+    if (span < 8) return;
+    const nx = -dy / span;
+    const ny = dx / span;
+    const angle = Math.atan2(dy, dx);
+    const tension = clothTension(span) * (1 - age * 0.7);
+    const width = Math.min(1.25, span / 210) * (21 + 78 * (1 - tension)) * settings.width;
+    const sag = Math.min(span * 0.35, 19 + 115 * (1 - tension)) + age * 26;
+    const phase = Math.max(0, (time - cloth.started) / 1000) * 2.1;
+    const hue = palettes[settings.palette] ?? (184 + tension * 43 + age * 26);
+    const opacity = settings.glow * (1 - age * 0.46);
+    const rows = 34;
+    const columns = 44;
+    const mesh = Array.from({ length: rows + 1 }, (_, row) => {
+      const strand = row / rows * 2 - 1;
+      return Array.from({ length: columns + 1 }, (_, col) => {
+        const u = col / columns;
+        const edge = Math.sin(Math.PI * u);
+        const turn = Math.cos((u - 0.5) * 4.5 + Math.sin(angle) * 2.4 + 0.44 * Math.sin(phase));
+        const fold = strand * turn + Math.sin(u * 13 + strand * 6 - phase) * (0.13 + (1 - tension) * 0.24);
+        const ripple = Math.sin(u * 8 - phase + angle) * width * 0.22;
+        const across = edge * (width * fold + ripple);
+        const along = edge * strand * width * 0.12;
+        return {
+          x: a.x + dx * u + nx * across + along * ny,
+          y: a.y + dy * u + ny * across - along * nx + edge * sag
+        };
+      });
+    });
+
+    project(ctx, settings.mode, () => {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (let row = 0; row < rows; row += 2) {
+        const edge = mesh[row][0];
+        ctx.beginPath();
+        ctx.moveTo(edge.x, edge.y);
+        for (const p of mesh[row]) ctx.lineTo(p.x, p.y);
+        for (let col = columns; col >= 0; col--) {
+          const p = mesh[row + 2][col];
+          ctx.lineTo(p.x, p.y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = ink(hue + row * 1.7 - 20, 61, opacity * (0.052 + 0.033 * Math.cos(row)));
+        ctx.fill();
+      }
+      for (let row = 0; row <= rows; row++) {
+        const edge = mesh[row][0];
+        const emphasis = row % 8 === 0 || row === rows;
+        ctx.beginPath();
+        ctx.moveTo(edge.x, edge.y);
+        for (const p of mesh[row]) ctx.lineTo(p.x, p.y);
+        const strandHue = hue + row * 1.6 - 22;
+        if (emphasis) {
+          ctx.lineWidth = 5 * settings.width;
+          ctx.strokeStyle = ink(strandHue, 58, opacity * 0.059);
+          ctx.stroke();
+        }
+        ctx.lineWidth = (emphasis ? 1.12 : 0.58) * settings.width;
+        ctx.strokeStyle = ink(strandHue, emphasis ? 83 : 74, opacity * (emphasis ? 0.47 : 0.25));
+        ctx.stroke();
+      }
+      for (let col = 3; col < columns; col += 2) {
+        ctx.beginPath();
+        ctx.moveTo(mesh[0][col].x, mesh[0][col].y);
+        for (let row = 1; row <= rows; row++) ctx.lineTo(mesh[row][col].x, mesh[row][col].y);
+        ctx.lineWidth = 0.56;
+        ctx.strokeStyle = ink(hue + 39, 79, opacity * Math.sin(Math.PI * col / columns) * 0.14);
+        ctx.stroke();
+      }
+      if (age > 0) {
+        const rng = random(cloth.seed);
+        for (let i = 0; i < 52; i++) {
+          const row = Math.floor(rng() * rows);
+          const col = 4 + Math.floor(rng() * (columns - 8));
+          const p = mesh[row][col];
+          const scatter = age * (30 + rng() * 99) * (rng() - 0.5);
+          const x = p.x + nx * scatter + age * (rng() - 0.5) * 46;
+          const y = p.y + ny * scatter + age * rng() * 57;
+          dot(ctx, x, y, 0.38 + rng() ** 2 * 1.6, ink(hue + rng() * 60 - 20, 86, opacity * (0.19 + age * 0.33)));
+        }
+      } else {
+        for (const p of [a, b]) {
+          dot(ctx, p.x, p.y, 10, ink(hue, 61, opacity * 0.09));
+          dot(ctx, p.x, p.y, 3.4, ink(hue, 89, opacity * 0.72));
+        }
+      }
+    });
+  }
+
+  function previewStrokes() {
+    return Array.from({ length: 21 }, (_, i) => {
+      const group = Math.floor(i / 7);
+      const layer = i % 7;
+      return {
+        settings: { ...defaults, brush: group === 2 && layer % 2 === 0 ? "dust" : "silk", hue: [192, 134, 172][group] + layer * 3.3, width: [1.24, 1.35, 0.76][group], glow: [0.55, 0.49, 0.36][group] },
+        path: { seed: layer * 1.21 + group * 5, travel: 0 },
+        sample: (p) => {
+          const t = p * TURN;
+          const envelope = Math.sin(Math.PI * p) ** 1.15;
+          const wing = [460, 367, 280][group] + layer * 9;
+          const axis = (layer - 3) * 14 + (p - 0.49) * (80 + group * 38) - 17 * group;
+          return {
+            x: WIDTH / 2 + axis + envelope * (wing + 58 * Math.sin(t * 2.3 + layer * 0.28 + group * 0.7)),
+            y: HEIGHT / 2 + (layer - 3) * 9 + (p - 0.5) * (43 + group * 32)
+              + envelope * (Math.sin(t * (1.04 + group * 0.09) + group * 0.89 + layer * 0.072) * (316 - group * 37 + layer * 7) - 22 * Math.sin(t * 3))
+          };
+        }
+      };
+    });
+  }
+
+  function renderSample(ctx, strokes, from, to) {
+    // Keep the same strokes when the demo is drawn in successive batches.
+    for (let index = from; index < to; index++) {
+      const stroke = strokes[Math.floor(index / previewSamples)];
+      if (!stroke) break;
+      const step = index % previewSamples;
+      const progress = step / (previewSamples - 1);
+      const fade = 0.24 + 0.76 * Math.sin(Math.PI * progress) ** 0.5;
+      const settings = { ...stroke.settings, glow: stroke.settings.glow * fade };
+      drawTo(ctx, stroke.path, stroke.sample(progress), settings);
+      if (step === previewSamples - 1) finishStroke(ctx, stroke.path, settings);
+    }
+  }
+
+  function drawStartupMark(ctx) {
+    const { width, height } = ctx.canvas;
+    const gradient = ctx.createLinearGradient(width * 0.08, 0, width * 0.92, 0);
+    gradient.addColorStop(0, "#348df000");
+    gradient.addColorStop(0.2, "#489dda80");
+    gradient.addColorStop(0.47, "#a3d8fa");
+    gradient.addColorStop(0.69, "#70e6becc");
+    gradient.addColorStop(1, "#a0f5bc00");
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.strokeStyle = gradient;
+    ctx.lineJoin = "round";
+
+    for (let ribbon = 0; ribbon < 2; ribbon++) {
+      const direction = ribbon ? -1 : 1;
+      for (let thread = -16; thread <= 16; thread++) {
+        const strand = thread / 16;
+        ctx.beginPath();
+        for (let i = 0; i <= 66; i++) {
+          const u = i / 66;
+          const envelope = Math.sin(Math.PI * u) ** 0.83;
+          const turn = u * TURN;
+          const pulse = Math.cos(turn * 0.82 + ribbon * 1.7);
+          const x = width * (0.065 + u * 0.87) + strand * envelope * 32 * pulse;
+          const y = height * 0.5 + envelope * direction * (Math.sin(turn) * 56
+            + Math.cos(turn * 1.59) * 22 + strand * 47 * pulse);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        if (thread % 8 === 0) {
+          ctx.globalAlpha = 0.052;
+          ctx.lineWidth = 6.5;
+          ctx.stroke();
+        }
+        ctx.globalAlpha = thread % 8 === 0 ? 0.34 : 0.20;
+        ctx.lineWidth = thread % 8 === 0 ? 0.94 : 0.62;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function paintBackground(ctx) {
+    const gradient = ctx.createRadialGradient(WIDTH / 2, HEIGHT / 2, 0, WIDTH / 2, HEIGHT / 2, WIDTH * 0.52);
+    gradient.addColorStop(0, "#0a1012");
+    gradient.addColorStop(1, "#050608");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+
+  function drawField(ctx, time, forces, settings) {
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const hue = palettes[settings.palette] ?? 181;
+    const strength = settings.glow;
+    for (let row = -6; row < 64; row++) {
+      ctx.beginPath();
+      const baseline = (row + 0.5) * 14;
+      const trailing = Math.abs(row % 2);
+      const offset = trailing * 2.1;
+      let previousY;
+      for (let x = -16; x <= WIDTH + 16; x += 12) {
+        const swell = 0.58 + 0.75 * (x / WIDTH) ** 2;
+        let y = baseline
+          + Math.sin(x * 0.008 + time * 0.74 + row * 0.14 + offset) * (49 + 29 * Math.sin(x * 0.003 + row * 0.08)) * swell
+          + Math.sin(x * 0.015 - time * 0.45 + row * 0.09 - offset) * (18 + 19 * swell);
+        for (const force of forces) {
+          const dx = x - force.x;
+          const dy = y - force.y;
+          const distance = Math.hypot(dx, dy);
+          if (distance > 330) continue;
+          const edge = 1 - distance / 330;
+          y += (Math.sin(distance * 0.029 - time * 4) * 41 + dy * 0.44 * force.direction) * edge ** 2 * force.energy;
+        }
+        if (previousY === undefined) ctx.moveTo(x, y);
+        else ctx.quadraticCurveTo(x - 12, previousY, x - 6, (previousY + y) / 2);
+        previousY = y;
+      }
+      const rowHue = hue + Math.sin(row * 0.18) * 13 + trailing * 16;
+      ctx.lineWidth = 13 * settings.width;
+      ctx.strokeStyle = ink(rowHue, 52, (trailing ? 0.015 : 0.03) * strength);
+      ctx.stroke();
+      ctx.lineWidth = 3.3 * settings.width;
+      ctx.strokeStyle = ink(rowHue, 66, (trailing ? 0.04 : 0.10) * strength);
+      ctx.stroke();
+      ctx.lineWidth = 0.92 * settings.width;
+      ctx.strokeStyle = ink(rowHue, 83, (trailing ? 0.11 : 0.22) * strength);
+      ctx.stroke();
+    }
+    for (const force of forces) {
+      const radius = Math.max(34, 90 * force.energy);
+      const glow = ctx.createRadialGradient(force.x, force.y, 0, force.x, force.y, radius);
+      glow.addColorStop(0, ink(hue, 93, 0.86 * strength));
+      glow.addColorStop(0.08, ink(hue + 16, 77, 0.49 * strength));
+      glow.addColorStop(0.33, ink(hue + 7, 58, 0.15 * strength));
+      glow.addColorStop(1, ink(hue, 58, 0));
+      dot(ctx, force.x, force.y, radius, glow);
+      const rng = random(712);
+      for (let i = 0; i < 37; i++) {
+        const angle = rng() * TURN + time * (force.direction * 0.7 + 0.2);
+        const distance = radius * (0.14 + rng() * 0.8);
+        dot(ctx, force.x + Math.cos(angle) * distance, force.y + Math.sin(angle) * distance * 0.82, 0.35 + rng() * 1.25, ink(hue + 27, 84, 0.48 * strength));
+      }
+    }
+    ctx.restore();
+  }
+
+  return { WIDTH, HEIGHT, defaults, makeLayer, drawTo, finishStroke, dot, drawPulse, drawVortex, clothTension, drawCloth, previewStrokes, previewSamples, renderSample, drawStartupMark, paintBackground, drawField };
+})();
+  </script>
+
+  <script>
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const canvas = byId("canvas");
+const feedback = byId("feedback");
+const fieldLayer = byId("waveField");
+const viewport = document.querySelector(".viewport");
+const toolbar = document.querySelector(".toolbar");
+const video = byId("video");
+const status = byId("status");
+const cameraButton = byId("startBtn");
+const demoButton = byId("demoBtn");
+const freezeButton = byId("freezeBtn");
+const undoButton = byId("undoBtn");
+const toolsMenu = byId("toolsMenu");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const settings = { ...Silk.defaults, smoothness: Number(byId("smoothSlider").value) };
+const history = [];
+const tracks = [];
+let pulses = [];
+let driftingCloths = [];
+let camera = null;
+let demo = null;
+let view = "silk";
+let fieldFrame = 0;
+let fieldTime = 0;
+let lastFieldUpdate = 0;
+let frozen = false;
+let hasMarks = false;
+let gestureGroup = false;
+let bridge = null;
+let pendingFrame = 0;
+let libraryPromise;
+let noticeTimer;
+const driftDuration = 1150;
+
+for (const layer of [canvas, feedback, fieldLayer]) {
+  layer.width = Silk.WIDTH;
+  layer.height = Silk.HEIGHT;
+}
+const art = canvas.getContext("2d");
+const overlay = feedback.getContext("2d");
+const field = fieldLayer.getContext("2d");
+
+function setStatus(message, tone = "") {
+  clearTimeout(noticeTimer);
+  if (status.textContent !== message) status.textContent = message;
+  status.dataset.tone = tone;
+}
+
+function restingStatus() {
+  if (frozen) setStatus("已定格 · 点击继续恢复手势");
+  else if (camera?.ready) setStatus(view === "field" ? "移动手掌拨动波场 · 捏合聚光" : "请将手放入镜头 · 捏合拇指与食指开始绘制");
+  else if (camera) setStatus("正在连接摄像头和手势模型…");
+  else if (demo) setStatus("正在播放示范", "active");
+  else if (view === "field") setStatus("开启摄像头拨动波场 · 也可播放示范");
+  else setStatus("开启摄像头开始手势绘制");
+}
+
+function requestField() {
+  if (view !== "field" || frozen || fieldFrame) return;
+  fieldFrame = requestAnimationFrame(renderField);
+}
+
+function renderField(now) {
+  fieldFrame = 0;
+  if (frozen || view !== "field") return;
+  if (now - lastFieldUpdate >= 32 || (!camera?.ready && !demo)) {
+    fieldTime = now / 1000;
+    lastFieldUpdate = now;
+    let forces = tracks.map((hand) => ({
+      ...hand.position,
+      direction: hand.pose === "fist" ? -1 : 1,
+      energy: (hand.pose === "pinch" ? 1.48 : hand.pose === "hover" ? 0.77 : 1.24) + hand.speed
+    }));
+    if (demo?.type === "field") {
+      const elapsed = (now - demo.started) / 1000;
+      forces = [{
+        x: Silk.WIDTH * (0.52 + Math.sin(elapsed * 1.05) * 0.32),
+        y: Silk.HEIGHT * (0.5 + Math.sin(elapsed * 1.64) * 0.27),
+        direction: 1, energy: 1.46
+      }];
+      if (elapsed >= 5.3) {
+        stopDemo();
+        setStatus("波场示范已完成 · 可导出当前画面", "active");
+      }
+    }
+    Silk.drawField(field, fieldTime, forces, settings);
+  }
+  if (camera?.ready || demo?.type === "field") requestField();
+}
+
+function updateLayers() {
+  viewport.dataset.view = view;
+  fieldLayer.hidden = view !== "field";
+  requestField();
+}
+
+function redrawOverlay(time) {
+  pendingFrame = 0;
+  overlay.clearRect(0, 0, Silk.WIDTH, Silk.HEIGHT);
+  for (const pulse of pulses) {
+    const age = Math.min(1, Math.max(0, (time - pulse.start) / 780));
+    pulse.age = age;
+    Silk.drawPulse(age === 1 ? art : overlay, pulse.center, age, pulse.settings, pulse.seed);
+  }
+  pulses = pulses.filter((pulse) => pulse.age < 1);
+  if (bridge) Silk.drawCloth(overlay, bridge, time);
+  for (const cloth of driftingCloths) {
+    const age = driftAge(cloth, time);
+    Silk.drawCloth(age === 1 ? art : overlay, cloth, time, age);
+  }
+  driftingCloths = driftingCloths.filter((cloth) => driftAge(cloth, time) < 1);
+
+  if (!frozen) {
+    for (const hand of tracks) {
+      const { x, y } = hand.position;
+      const active = hand.pose !== "hover";
+      overlay.strokeStyle = active ? "#c8ffed" : "#e7dfec99";
+      overlay.lineWidth = 1.4;
+      overlay.beginPath();
+      overlay.arc(x, y, active ? 9 : 13, 0, Math.PI * 2);
+      overlay.stroke();
+      Silk.dot(overlay, x, y, active ? 2.8 : 2, active ? "#d8fff2" : "#f8f2fa");
+    }
+  }
+  if (pulses.length || driftingCloths.length || bridge) requestOverlay();
+  else if (!tracks.some((hand) => hand.pose === "pinch" || hand.pose === "fist")) gestureGroup = false;
+}
+
+function requestOverlay() {
+  if (!pendingFrame) pendingFrame = requestAnimationFrame(redrawOverlay);
+}
+
+function driftAge(cloth, time) {
+  return Math.max(0, Math.min(1, (time - cloth.released) / driftDuration));
+}
+
+function finishEffects() {
+  const now = performance.now();
+  for (const pulse of pulses) Silk.drawPulse(art, pulse.center, pulse.age, pulse.settings, pulse.seed);
+  pulses = [];
+  if (bridge) Silk.drawCloth(art, bridge, now);
+  bridge = null;
+  for (const cloth of driftingCloths) Silk.drawCloth(art, cloth, now, driftAge(cloth, now));
+  driftingCloths = [];
+  requestOverlay();
+}
+
+function pushHistory() {
+  const copy = hasMarks ? Silk.makeLayer() : null;
+  if (copy) copy.getContext("2d").drawImage(canvas, 0, 0);
+  history.push(copy);
+  if (history.length > 8) history.shift();
+  undoButton.disabled = false;
+}
+
+function beginMark() {
+  if (!gestureGroup) pushHistory();
+  gestureGroup = true;
+  hasMarks = true;
+}
+
+function updateBridge(first, second, time, style = settings) {
+  if (distance(first, second) < 16) return;
+  if (!bridge) {
+    if (!demo) beginMark();
+    bridge = {
+      first, second, firstVelocity: { x: 0, y: 0 }, secondVelocity: { x: 0, y: 0 },
+      settings: { ...style }, started: time, updated: time, seed: Math.round(time)
+    };
+    return;
+  }
+  const reordered = distance(bridge.first, second) + distance(bridge.second, first)
+    < distance(bridge.first, first) + distance(bridge.second, second);
+  if (reordered) [first, second] = [second, first];
+  const seconds = Math.max(0.012, (time - bridge.updated) / 1000);
+  const velocity = (next, previous, current) => {
+    const ease = (axis) => current[axis] * 0.53 + Math.max(-720, Math.min(720, (next[axis] - previous[axis]) / seconds)) * 0.47;
+    return { x: ease("x"), y: ease("y") };
+  };
+  bridge.firstVelocity = velocity(first, bridge.first, bridge.firstVelocity);
+  bridge.secondVelocity = velocity(second, bridge.second, bridge.secondVelocity);
+  Object.assign(bridge, { first, second, updated: time });
+}
+
+function releaseBridge(time) {
+  if (!bridge) return;
+  const cloth = { ...bridge, released: time };
+  bridge = null;
+  if (reducedMotion.matches) Silk.drawCloth(art, cloth, time, 1);
+  else driftingCloths.push(cloth);
+  requestOverlay();
+}
+
+function resetHands() {
+  tracks.length = 0;
+  bridge = null;
+  gestureGroup = false;
+  requestOverlay();
+}
+
+function finishTracks() {
+  for (const hand of tracks) {
+    Silk.finishStroke(art, hand.path, settings);
+    hand.path = null;
+  }
+}
+
+function clearArt() {
+  art.clearRect(0, 0, Silk.WIDTH, Silk.HEIGHT);
+  hasMarks = false;
+  updateLayers();
+}
+
+function stopDemo() {
+  if (!demo) return;
+  cancelAnimationFrame(demo.frame);
+  if (demo.type === "silk") finishEffects();
+  demo = null;
+  demoButton.textContent = "示范";
+}
+
+function demoClothPoints(progress) {
+  const span = 205 + 560 * Math.sin(progress * Math.PI * 0.77) ** 1.38;
+  const angle = -0.38 + 0.74 * Math.sin(progress * Math.PI * 1.28);
+  const center = { x: 498 + progress ** 1.6 * 278, y: 330 + Math.sin(progress * Math.PI * 1.15) * 138 };
+  const x = Math.cos(angle) * span / 2;
+  const y = Math.sin(angle) * span / 2;
+  return [{ x: center.x - x, y: center.y - y }, { x: center.x + x, y: center.y + y }];
+}
+
+function playDemo() {
+  if (demo) {
+    stopDemo();
+    restingStatus();
+    return;
+  }
+  if (camera) stopCamera();
+  finishEffects();
+  resetHands();
+  if (frozen) toggleFreeze();
+  if (view === "field") {
+    if (reducedMotion.matches) {
+      Silk.drawField(field, 0, [{ x: 950, y: 470, energy: 1.4, direction: 1 }], settings);
+      setStatus("波场示范 · 可导出当前画面", "active");
+      return;
+    }
+    demo = { type: "field", started: performance.now() };
+    demoButton.textContent = "停止";
+    requestField();
+    restingStatus();
+    return;
+  }
+  pushHistory();
+  clearArt();
+  const strokes = Silk.previewStrokes();
+  for (const stroke of strokes) stroke.settings.glow *= 0.27;
+  const end = strokes.length * Silk.previewSamples;
+  const clothStyle = { ...settings, mode: "none", palette: "iris", width: 1.2, glow: 1.28 };
+  if (reducedMotion.matches) {
+    Silk.renderSample(art, strokes, 0, end);
+    const [first, second] = demoClothPoints(0.88);
+    const zero = { x: 0, y: 0 };
+    Silk.drawCloth(art, { first, second, firstVelocity: zero, secondVelocity: zero, started: 0, settings: clothStyle, seed: 319 }, 2500, 1);
+    hasMarks = true;
+    setStatus("示范已完成 · 可导出或撤销", "active");
+    return;
+  }
+  const start = performance.now();
+  let rendered = 0;
+  const step = (now) => {
+    const elapsed = Math.max(0, now - start);
+    const target = Math.min(end, Math.round(elapsed * end / 2660));
+    Silk.renderSample(art, strokes, rendered, target);
+    hasMarks ||= target >= 3;
+    rendered = target;
+    if (elapsed >= 1720 && elapsed < 4930) {
+      const progress = (elapsed - 1720) / 3210;
+      const [first, second] = demoClothPoints(progress);
+      updateBridge(first, second, now, clothStyle);
+      requestOverlay();
+      setStatus(progress < 0.48 ? "双手拉丝 · 拉开，光幕绷紧" : "双手拉丝 · 转动，光幕起褶", "active");
+    } else if (elapsed >= 4930 && bridge) {
+      releaseBridge(now);
+      setStatus("松开 · 光幕随惯性飘落", "active");
+    }
+    if (elapsed < 4930 + driftDuration || driftingCloths.length) demo.frame = requestAnimationFrame(step);
+    else {
+      stopDemo();
+      setStatus("示范已完成 · 可导出或撤销", "active");
+    }
+  };
+  demo = { type: "silk", frame: requestAnimationFrame(step) };
+  demoButton.textContent = "停止";
+  restingStatus();
+}
+
+function toggleFreeze() {
+  stopDemo();
+  finishTracks();
+  finishEffects();
+  resetHands();
+  frozen = !frozen;
+  freezeButton.setAttribute("aria-pressed", String(frozen));
+  freezeButton.textContent = frozen ? "继续" : "定格";
+  requestField();
+  restingStatus();
+}
+
+function undo() {
+  if (!history.length) return;
+  stopDemo();
+  pulses = [];
+  driftingCloths = [];
+  resetHands();
+  clearArt();
+  const entry = history.pop();
+  if (entry) art.drawImage(entry, 0, 0);
+  hasMarks = Boolean(entry);
+  undoButton.disabled = !history.length;
+  setStatus("已撤销");
+  noticeTimer = setTimeout(restingStatus, 1300);
+}
+
+function exportImage(transparent) {
+  const output = Silk.makeLayer();
+  const ctx = output.getContext("2d");
+  if (view === "field") ctx.drawImage(fieldLayer, 0, 0);
+  ctx.drawImage(canvas, 0, 0);
+  for (const pulse of pulses) Silk.drawPulse(ctx, pulse.center, pulse.age, pulse.settings, pulse.seed);
+  const now = performance.now();
+  if (bridge) Silk.drawCloth(ctx, bridge, now);
+  for (const cloth of driftingCloths) Silk.drawCloth(ctx, cloth, now, driftAge(cloth, now));
+  if (!transparent) {
+    ctx.globalCompositeOperation = "destination-over";
+    Silk.paintBackground(ctx);
+  }
+  output.toBlob((blob) => {
+    if (!blob) {
+      setStatus("导出失败 · 请重试", "error");
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `echo-silk-${transparent ? "overlay" : "artwork"}-${Date.now()}.png`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    setStatus(transparent ? "已导出透明 PNG" : "已导出黑底 PNG", "active");
+    noticeTimer = setTimeout(restingStatus, 2200);
+  }, "image/png");
+}
+
+function setOption(key, value) {
+  if (settings[key] === value) return;
+  finishTracks();
+  for (const button of document.querySelectorAll(`[data-${key}]`)) {
+    button.setAttribute("aria-pressed", String(button.dataset[key] === value));
+  }
+  settings[key] = value;
+  requestField();
+}
+
+for (const button of document.querySelectorAll("[data-mode], [data-palette], [data-brush]")) {
+  const [key, value] = Object.entries(button.dataset)[0];
+  button.addEventListener("click", () => setOption(key, value));
+}
+for (const [id, key] of [["widthSlider", "width"], ["glowSlider", "glow"], ["smoothSlider", "smoothness"]]) {
+  byId(id).addEventListener("input", (event) => {
+    if (key === "width" || key === "glow") finishTracks();
+    settings[key] = Number(event.target.value);
+    requestField();
+  });
+}
+for (const button of document.querySelectorAll("[data-view]")) {
+  button.addEventListener("click", () => {
+    if (view === button.dataset.view) return;
+    stopDemo();
+    finishTracks();
+    finishEffects();
+    resetHands();
+    view = button.dataset.view;
+    for (const option of document.querySelectorAll("[data-view]")) {
+      option.setAttribute("aria-pressed", String(option.dataset.view === view));
+    }
+    if (view === "field") Silk.drawField(field, fieldTime, [], settings);
+    updateLayers();
+    restingStatus();
+  });
+}
+demoButton.addEventListener("click", playDemo);
+freezeButton.addEventListener("click", toggleFreeze);
+undoButton.addEventListener("click", undo);
+document.addEventListener("pointerdown", (event) => {
+  if (toolsMenu.open && !toolsMenu.contains(event.target)) toolsMenu.open = false;
+});
+byId("clearBtn").addEventListener("click", () => {
+  stopDemo();
+  finishEffects();
+  resetHands();
+  if (hasMarks) pushHistory();
+  clearArt();
+  setStatus(view === "field" ? "已清空手绘光迹" : "画布已清空");
+  noticeTimer = setTimeout(restingStatus, 1300);
+});
+byId("savePngBtn").addEventListener("click", () => exportImage(false));
+byId("saveOverlayBtn").addEventListener("click", () => exportImage(true));
+window.addEventListener("keydown", (event) => {
+  if (toolbar.inert) return;
+  const target = event.target;
+  if (event.key === "Escape" && toolsMenu.open) {
+    toolsMenu.open = false;
+    toolsMenu.querySelector("summary").focus();
+    return;
+  }
+  if (event.altKey || event.repeat || target.closest?.("input, textarea, select, [contenteditable]")) return;
+  if (event.code === "Space" && !event.ctrlKey && !event.metaKey) {
+    if (target.closest?.("button, summary")) return;
+    event.preventDefault();
+    toggleFreeze();
+  } else if (event.key.toLowerCase() === "z" && !event.shiftKey && history.length) {
+    event.preventDefault();
+    undo();
+  } else if (/^[1-4]$/.test(event.key) && !event.ctrlKey && !event.metaKey) {
+    setOption("brush", ["silk", "aurora", "prism", "dust"][Number(event.key) - 1]);
+  }
+});
+
+function distance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function mapToCanvas(p, frame) {
+  // Match the mirrored preview and reserve a small margin for natural hand travel.
+  const fraction = (value) => Math.max(0.018, Math.min(0.982, (value - 0.075) / 0.85));
+  return {
+    x: Silk.WIDTH / 2 + frame.width * (fraction(1 - p.x) - 0.5),
+    y: Silk.HEIGHT / 2 + frame.height * (fraction(p.y) - 0.5)
+  };
+}
+
+function readPose(landmarks, aspect, previous) {
+  const points = landmarks.map((p) => ({ x: p.x * aspect, y: p.y }));
+  const wrist = points[0];
+  const size = Math.max(0.02, (distance(wrist, points[9]) + distance(points[5], points[17])) / 2);
+  const pinch = distance(points[4], points[8]) / size;
+  // Separate thresholds for entering and exiting a pinch keep the pen from chattering.
+  if (pinch < (previous === "pinch" ? 0.48 : 0.33)) return "pinch";
+  const fingers = [5, 9, 13, 17].map((base) => {
+    const joint = points[base + 1];
+    const tip = points[base + 3];
+    return distance(wrist, tip) > distance(wrist, joint) + size * 0.13
+      && distance(points[base], tip) > distance(points[base], joint) * 1.62;
+  });
+  if (fingers.every(Boolean)) return "palm";
+  const tuckedIndex = distance(points[8], points[5]) < size * 0.84;
+  return fingers.every((extended) => !extended) && tuckedIndex ? "fist" : "hover";
+}
+
+function drawGesture(hand, now, releasingCloth) {
+  if (hand.pose === "pinch") {
+    if (!hand.path) hand.path = { seed: now % 97, travel: 0 };
+    if (hand.path.source && distance(hand.path.source, hand.position) >= 2.5) beginMark();
+    Silk.drawTo(art, hand.path, hand.position, settings);
+  } else {
+    Silk.finishStroke(art, hand.path, settings);
+    hand.path = null;
+  }
+
+  if (hand.pose === "palm" && hand.entered && !releasingCloth) {
+    beginMark();
+    pulses.push({ center: hand.position, start: now, age: 0, settings: { ...settings }, seed: Math.round(now) });
+  }
+  if (hand.pose === "fist" && (!hand.mark || (now - hand.mark.time > 160 && distance(hand.mark, hand.position) > 14))) {
+    beginMark();
+    Silk.drawVortex(art, hand.position, now / 180, settings);
+    hand.mark = { ...hand.position, time: now };
+  }
+  if (hand.pose !== "fist") hand.mark = null;
+}
+
+function onHandResult(results, session) {
+  if (camera !== session || frozen || demo) return;
+  const now = performance.now();
+  const aspect = (video.videoWidth || 640) / (video.videoHeight || 480);
+  const frame = { width: Silk.WIDTH, height: Silk.HEIGHT };
+  if (view === "field") {
+    const scale = Math.max(viewport.clientWidth / frame.width, viewport.clientHeight / frame.height);
+    frame.width = viewport.clientWidth / scale;
+    frame.height = viewport.clientHeight / scale;
+  }
+  const detections = (results.multiHandLandmarks ?? []).map((landmarks) => ({ landmarks, wrist: mapToCanvas(landmarks[0], frame) }));
+  const matches = [];
+  for (const hand of tracks) {
+    for (const detection of detections) matches.push({ hand, detection, gap: distance(hand.wrist, detection.wrist) });
+  }
+  matches.sort((a, b) => a.gap - b.gap);
+  const used = new Set();
+  for (const { hand, detection, gap } of matches) {
+    if (gap > 230 || used.has(hand) || detection.hand) continue;
+    used.add(hand);
+    detection.hand = hand;
+  }
+  for (const hand of tracks) {
+    if (!used.has(hand)) Silk.finishStroke(art, hand.path, settings);
+  }
+  tracks.length = 0;
+  for (const { landmarks, wrist, hand: tracked } of detections) {
+    const hand = tracked ?? { pose: "hover", candidate: "hover", count: 0, speed: 0 };
+    hand.wrist = wrist;
+    const gesture = readPose(landmarks, aspect, hand.pose);
+    if (gesture !== hand.candidate) {
+      hand.candidate = gesture;
+      hand.count = 0;
+    }
+    hand.count++;
+    hand.entered = hand.pose !== gesture && hand.count >= (gesture === "palm" || gesture === "fist" ? 3 : 2);
+    if (hand.entered) hand.pose = gesture;
+    const palm = {
+      x: (landmarks[0].x + landmarks[9].x * 2) / 3,
+      y: (landmarks[0].y + landmarks[9].y * 2) / 3
+    };
+    const tip = hand.pose === "palm" || hand.pose === "fist" ? palm : landmarks[8];
+    const mapped = mapToCanvas(tip, frame);
+    const movement = hand.position ? distance(mapped, hand.position) : 0;
+    const rate = Math.min(0.93, 1 - settings.smoothness + Math.max(0, movement - 4) / 115);
+    hand.speed = hand.speed * 0.72 + Math.min(0.8, movement / 60) * 0.28;
+    hand.position = hand.position && !hand.entered && movement < 220
+      ? { x: hand.position.x + (mapped.x - hand.position.x) * rate, y: hand.position.y + (mapped.y - hand.position.y) * rate }
+      : mapped;
+    if (hand.path?.source && distance(hand.path.source, hand.position) >= 220) {
+      Silk.finishStroke(art, hand.path, settings);
+      hand.path = null;
+    }
+    tracks.push(hand);
+  }
+
+  const pinches = tracks.filter((hand) => hand.pose === "pinch");
+  if (pinches.length === 2) {
+    finishTracks();
+    const [first, second] = pinches.map((hand) => hand.position).sort((a, b) => a.x - b.x);
+    updateBridge(first, second, now);
+  } else {
+    const releasingCloth = Boolean(bridge);
+    releaseBridge(now);
+    for (const hand of tracks) drawGesture(hand, now, releasingCloth);
+  }
+
+  if (!pinches.length && !tracks.some((hand) => hand.pose === "fist") && !pulses.length && !driftingCloths.length) gestureGroup = false;
+  requestOverlay();
+  requestField();
+  if (bridge) {
+    const tension = Silk.clothTension(distance(bridge.first, bridge.second));
+    setStatus(tension > 0.63 ? "双手拉开 · 光幕绷紧" : "双手拉丝 · 拉开绷紧，转动起褶", "active");
+  } else if (pinches.length === 2) setStatus("双手捏合 · 稍微分开两手", "active");
+  else if (driftingCloths.length && !pinches.length) setStatus("松开 · 光幕随惯性飘落", "active");
+  else if (pinches.length) setStatus("捏合落笔 · 松开抬笔", "active");
+  else if (tracks.some((hand) => hand.pose === "palm")) setStatus("张掌 · 涟漪扩散", "active");
+  else if (tracks.some((hand) => hand.pose === "fist")) setStatus("握拳 · 移动以牵引漩涡", "active");
+  else if (tracks.length) setStatus(view === "field" ? "移动手掌 · 波场随速度变化" : "已检测到手 · 捏合开始织光");
+  else restingStatus();
+}
+
+const handAssets = "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240";
+
+function loadHands() {
+  if (window.Hands) return Promise.resolve();
+  if (!libraryPromise) {
+    libraryPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = `${handAssets}/hands.js`;
+      const fail = () => {
+        clearTimeout(timer);
+        script.remove();
+        reject(new Error("model"));
+      };
+      const timer = setTimeout(fail, 14_000);
+      script.onerror = fail;
+      script.onload = () => {
+        clearTimeout(timer);
+        if (window.Hands) resolve();
+        else fail();
+      };
+      document.head.append(script);
+    }).catch((error) => {
+      libraryPromise = null;
+      throw error;
+    });
+  }
+  return libraryPromise;
+}
+
+function syncCameraButton() {
+  cameraButton.setAttribute("aria-pressed", String(Boolean(camera)));
+  const label = camera?.ready ? "关闭摄像头" : camera ? "取消启动" : "开启摄像头";
+  cameraButton.setAttribute("aria-label", label);
+  cameraButton.title = label;
+  byId("cameraLabel").textContent = camera?.ready ? "关闭" : camera ? "取消" : "摄像头";
+  byId("cameraPreview").hidden = !camera?.ready;
+}
+
+async function closeTracker(session) {
+  if (!session.tracker || session.sending) return;
+  const tracker = session.tracker;
+  session.tracker = null;
+  try {
+    await tracker.close();
+  } catch (error) {
+    console.debug("MediaPipe Hands cleanup", error);
+  }
+}
+
+function stopCamera() {
+  const session = camera;
+  if (!session) return;
+  camera = null;
+  cancelAnimationFrame(session.frame);
+  clearTimeout(session.frameTimeout);
+  session.stream?.getTracks().forEach((track) => track.stop());
+  video.srcObject = null;
+  void closeTracker(session);
+  finishTracks();
+  finishEffects();
+  resetHands();
+  syncCameraButton();
+  restingStatus();
+}
+
+async function cameraFrame(session, now) {
+  if (camera !== session) return;
+  if ((!frozen || !session.ready) && video.readyState >= 2 && video.currentTime !== session.lastFrame && now - session.lastInference >= 32) {
+    session.lastInference = now;
+    session.lastFrame = video.currentTime;
+    session.sending = true;
+    session.frameTimeout = setTimeout(() => {
+      if (camera !== session) return;
+      stopCamera();
+      setStatus("手势模型等待超时 · 请检查网络后重试", "error");
+    }, 16_000);
+    try {
+      await session.tracker.send({ image: video });
+      if (camera === session && !session.ready) {
+        session.ready = true;
+        syncCameraButton();
+        requestField();
+        restingStatus();
+      }
+    } catch (error) {
+      if (camera === session) {
+        console.error(error);
+        stopCamera();
+        setStatus("手势识别启动或运行失败 · 请检查网络后重试", "error");
+      }
+    } finally {
+      clearTimeout(session.frameTimeout);
+      session.sending = false;
+      if (camera !== session) void closeTracker(session);
+    }
+  }
+  if (camera === session) session.frame = requestAnimationFrame((time) => { void cameraFrame(session, time); });
+}
+
+async function startCamera() {
+  if (camera) {
+    stopCamera();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setStatus("摄像头需要通过 HTTPS 或 localhost 打开此页面", "error");
+    return;
+  }
+  stopDemo();
+  const session = { ready: false, lastFrame: -1, lastInference: -Infinity };
+  camera = session;
+  syncCameraButton();
+  restingStatus();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    if (camera !== session) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    session.stream = stream;
+    stream.getVideoTracks()[0].addEventListener("ended", () => {
+      if (camera !== session) return;
+      stopCamera();
+      setStatus("摄像头已断开 · 可重新开启", "error");
+    });
+    setStatus("正在加载手势模型…");
+    video.srcObject = stream;
+    await loadHands();
+    if (camera !== session) return;
+    await video.play();
+    if (camera !== session) return;
+    session.tracker = new window.Hands({ locateFile: (file) => `${handAssets}/${file}` });
+    session.tracker.setOptions({
+      maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.64, minTrackingConfidence: 0.58
+    });
+    session.tracker.onResults((results) => {
+      if (session.ready) onHandResult(results, session);
+    });
+    session.frame = requestAnimationFrame((now) => { void cameraFrame(session, now); });
+  } catch (error) {
+    if (camera !== session) return;
+    stopCamera();
+    const messages = {
+      NotAllowedError: "未授权摄像头 · 可在浏览器中授权后重试",
+      NotFoundError: "未找到摄像头 · 可先播放示范",
+      NotReadableError: "摄像头暂不可用 · 请检查是否被其他应用占用"
+    };
+    setStatus(messages[error.name] ?? "摄像头或手势模型加载失败 · 请检查网络后重试", "error");
+  }
+}
+
+cameraButton.addEventListener("click", startCamera);
+window.addEventListener("pagehide", stopCamera);
+syncCameraButton();
+
+function prepareEntry() {
+  const startup = byId("startup");
+  const graphic = byId("startupArt").getContext("2d");
+  const progress = byId("startupProgress");
+  const message = byId("startupMessage");
+  const enter = byId("startupEnter");
+  const retry = byId("startupRetry");
+
+  retry.addEventListener("click", () => window.location.reload());
+  enter.addEventListener("click", () => {
+    if (enter.disabled || !toolbar.inert) return;
+    viewport.inert = false;
+    viewport.dataset.view = view;
+    viewport.removeAttribute("aria-busy");
+    toolbar.inert = false;
+    status.inert = false;
+    startup.inert = true;
+    restingStatus();
+    toolbar.querySelector("[data-view][aria-pressed='true']").focus({ preventScroll: true });
+    if (reducedMotion.matches) {
+      startup.hidden = true;
+      return;
+    }
+    startup.classList.add("is-leaving");
+    setTimeout(() => { startup.hidden = true; }, 440);
+  });
+
+  requestAnimationFrame(() => {
+    try {
+      if (!art || !overlay || !field) throw new Error("Canvas 2D is unavailable");
+      if (graphic) Silk.drawStartupMark(graphic);
+      progress.hidden = true;
+      startup.classList.add("is-ready");
+      message.textContent = "画布已就绪";
+      enter.disabled = false;
+    } catch (error) {
+      console.error("Could not prepare the canvas", error);
+      message.textContent = "画布载入失败";
+      progress.hidden = true;
+      enter.hidden = true;
+      retry.hidden = false;
+    }
+  });
+}
+
+prepareEntry();
+  </script>
 </body>
 </html>
